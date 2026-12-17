@@ -62,6 +62,13 @@
   #botcfg { top: 84px; left: 50%; transform: translateX(-50%); width: 300px; z-index: 6; } #botcfg h2 { color: var(--fg); } #botcfg input { width: 120px; } #botcfg select { max-width: 176px; } #botcfg label { gap: 8px; white-space: nowrap; } #botcfg .btns { display: flex; gap: 6px; margin-top: 8px; } #botcfg .btns button { margin: 0; }
   input[type=number] { background: #232831; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; }
   .errhead { display: flex; justify-content: space-between; align-items: center; margin: 8px 0 2px; color: var(--fg); font-size: 12px; } .chips { display: flex; gap: 4px; } .chips button { width: auto; margin: 0; padding: 2px 9px; border-radius: 999px; font-size: 11px; }
+  /* The robot camera: the frame, the auto dog's overlay on top of it, and the mount controls. */
+  #dogcam { left: 12px; bottom: 118px; width: 404px; z-index: 4; } #dogcam.big { width: min(900px, calc(100vw - 24px)); }
+  #dogcam h2 { display: flex; justify-content: space-between; align-items: center; } #dogcam h2 button { width: auto; margin: 0; padding: 1px 8px; font-size: 11px; letter-spacing: 0; text-transform: none; }
+  #dogview { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; overflow: hidden; } #dogview canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #dogstat { color: var(--dim); font-size: 11px; margin: 6px 0 2px; min-height: 30px; } #dogcam label { margin: 2px 0; } #dogcam label span { display: flex; align-items: center; gap: 6px; } #dogcam label b { color: var(--fg); min-width: 44px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #dogcam input[type=range] { width: 150px; } #dogcam .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; } #dogcam.big input[type=range] { width: 220px; }
+  body.reviewing #dogcam { display: none !important; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -70,7 +77,7 @@
 <div id="top" class="panel"><div class="teams red" id="tred"></div><div class="score red" id="sred">0</div><div class="mid"><div id="clock">2:00</div><div id="phase">Ready</div></div><div class="score blue" id="sblue">0</div><div class="teams blue" id="tblue"></div></div>
 <div id="left" class="panel"><h2>Score</h2><table id="scoretable" class="ftc"></table></div>
 <div id="right" class="panel"><h2>Game setup</h2>
-  <label>Match <select id="mode"><option value="full">Full 2:30</option><option value="teleop">TELEOP 2:00</option><option value="auto">AUTO 0:30</option></select></label>
+  <label>Match <select id="mode"><option value="full">Full 2:30</option><option value="teleop">TELEOP 2:00</option><option value="auto">AUTO 0:30</option><option value="practice">Practice, no clock</option></select></label>
   <label title="In a playoff MATCH there are no ranking points, so the planner maximizes points alone.">Stage <select id="stage"><option value="qual">Qualification</option><option value="playoff">Playoff</option></select></label>
   <div id="botlist"></div>
   <h2 style="margin-top:12px">Options</h2>
@@ -103,6 +110,21 @@
   <div class="btns"><button id="bcdone" class="primary">Done</button><button id="bcdefault" title="A four-element catapult, 30 cm (12 in.), 7 kg (15.4 lb), 500 rpm, and intakes at both ends.">Meta build</button><button id="bcbaseline" title="The reference robot of the experiments: 38 cm (15 in.), 10 kg (22 lb), 600 rpm, two at a time, and a front intake.">Baseline</button></div>
 </div>
 <div id="bottom" class="panel"><div id="carry"></div><div id="telemetry"></div></div>
+<div id="dogcam" class="panel"><h2><span>Robot camera, R0</span><button id="dogbig">Larger or smaller</button></h2>
+  <div id="dogview"><canvas id="dogfeed"></canvas><canvas id="dogover"></canvas></div>
+  <div id="dogstat"></div>
+  <label>Lens, horizontal view <span><input id="doghfov" type="range" min="50" max="140" step="5"><b id="doghfovv"></b></span></label>
+  <label>Pitch down <span><input id="dogpitch" type="range" min="0" max="85" step="1"><b id="dogpitchv"></b></span></label>
+  <label>Height above the floor <span><input id="dogheight" type="range" min="0.1" max="0.45" step="0.01"><b id="dogheightv"></b></span></label>
+  <label>Ahead of the robot center <span><input id="dogfwd" type="range" min="0" max="0.22" step="0.01"><b id="dogfwdv"></b></span></label>
+  <div class="two">
+    <label title="Clean: no sensor effects. Like the footage: the softness, noise, and color of the real camera's recorded frames. Realistic: blur, vignette, noise, and MJPG compression. Harsh venue: dim, flickering light, heavy noise, and strong compression.">Image <select id="dogreal"><option value="clean">Clean</option><option value="real">Realistic</option><option value="footage" selected>Like the footage</option><option value="harsh">Harsh venue</option></select></label>
+    <label title="Practice room: the room of the recorded camera footage, with its floor, wood, people, sign, and tools. Hall: a competition venue.">Room <select id="dogroom"><option value="practice" selected>Practice room</option><option value="hall">Hall</option></select></label>
+    <label>Chases <select id="dogcolor"><option value="Y" selected>POLLEN</option><option value="R">Red NECTAR</option><option value="B">Blue NECTAR</option><option value="">Any ball</option></select></label>
+  </div>
+  <label title="The auto dog drives R0 to the balls that its camera tracks, in AUTO (after the script launches the preload) and in TELEOP. When the hopper is full in TELEOP, the planner takes over and launches.">Auto dog drives R0, AUTO and TELEOP <input id="dogon" type="checkbox" checked></label>
+  <label title="The MATCH starts by itself, and the FIELD resets 8 seconds after the final score.">Run matches by itself <input id="dogauto" type="checkbox" checked></label>
+</div>
 <div id="log" class="panel"></div>
 <div id="help" class="panel"><b>Left stick</b> drive and strafe · <b>Right stick</b> turn<br><b>LB</b> shoot NECTAR · <b>RB</b> shoot POLLEN<br><b>LT</b> place POLLEN · <b>RT</b> place NECTAR in a FLOWER<br><b>Gear icon</b> or <b>right-click a robot</b> robot config · <a href="/" style="color:var(--fg)">NCSSM FTC home</a> · <a href="https://github.com/caryden/ftc-biobuzz-sim" style="color:var(--fg)">Source on GitHub</a> · <b>C</b> camera · <b>M</b> mark this moment · <b>V</b> review, then click a robot to add a note<br><span id="pad"></span></div>
 <div id="review" class="panel hidden">

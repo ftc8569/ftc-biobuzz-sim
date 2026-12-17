@@ -155,3 +155,19 @@ describe('alliance partners', () => {
     for (const s of [red, blue]) { expect(s.leave).toBe(6); expect(s.autoTips).toBeGreaterThanOrEqual(40); expect(s.autoTips + s.teleopTips).toBeGreaterThanOrEqual(120); }
   }, 600000);
 });
+
+describe('auto dog', () => {
+  it('drives around a HIVE foot bar to a ball behind it, where a straight line stalls on the bar', async () => {
+    const { AutoDog, toDog } = await import('../src/autodog');
+    const sim = new Sim(RAPIER, undefined, 'practice'), y = sim.robot.translation().y, dog = new AutoDog(), ball = { x: 0, z: 0 };
+    sim.robot.setTranslation({ x: -1.2, y, z: 0 }, true); sim.carried = []; dog.online = true;
+    let best = Infinity, stuck = false, detour = false, t = 0;
+    for (let i = 0; i < 8 / DT && best > 0.12; i++, t += DT) {
+      const p = sim.robot.translation(), d = toDog(ball.x, ball.z);
+      dog.reply = { t, ms: 0, detections: [], tracks: [], target: { id: 1, x: d.x, y: d.y, vx: 0, vy: 0, color: 'Y', confirmed: true, distance: Math.hypot(p.x - ball.x, p.z - ball.z) } };
+      sim.step(dog.drive(sim, t, DT) ?? { forward: 0, strafeRight: 0, turnRight: 0, shootNectar: false, shootPollen: false, placeNectar: false, placePollen: false });
+      best = Math.min(best, Math.hypot(p.x - ball.x, p.z - ball.z)); stuck ||= dog.state.startsWith('stuck'); detour ||= dog.path.length > 2;
+    }
+    expect(detour).toBe(true); expect(stuck).toBe(false); expect(best).toBeLessThan(0.12);
+  });
+});

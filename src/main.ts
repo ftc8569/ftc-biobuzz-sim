@@ -11,6 +11,8 @@ import { CAMERAS, View, type CameraMode } from './render/view';
 import { RP } from './sim/config';
 import { fmtPos, fmtSpeed, getUnits, massFromInput, massToInput, setUnits, sizeFromInput, sizeToInput, speedFromInput, speedToInput, type Units } from './units';
 import { cameraSightings } from './sim/camera';
+import { AutoDog, fromDog } from './autodog';
+import { DEFAULT_MOUNT, REALISM, RobotCam, type CamMount } from './render/robotcam';
 import { DT, NO_INPUT, Sim, type AllianceScore, type Inputs, type MatchMode } from './sim/world';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -28,6 +30,41 @@ let units: Units = getUnits(); const unitsSel = $<HTMLSelectElement>('units'); u
 unitsSel.onchange = () => { units = unitsSel.value as Units; setUnits(units); unitsSel.blur(); paintBots(); if (editing >= 0) openConfig(editing); };
 let sim: Sim; let seed = 1; let startAt = 0; let recorder: TraceRecorder; let traceSaved = false; let coaches: Coach[] = [], referee: Referee | null = null;
 const review = new Review(view, () => sim, canvas); let finalClosed = false;
+
+// ---------- robot camera and auto dog ----------
+// The focus robot carries a ball camera. Its frames go to the auto dog server, and the dog can drive the robot in TELEOP.
+const robotCam = new RobotCam($<HTMLCanvasElement>('dogfeed')), dog = new AutoDog(), mount: CamMount = { ...DEFAULT_MOUNT };
+const dogOver = $<HTMLCanvasElement>('dogover').getContext('2d')!; dogOver.canvas.width = robotCam.w; dogOver.canvas.height = robotCam.h;
+const dogOn = $<HTMLInputElement>('dogon'), dogReal = $<HTMLSelectElement>('dogreal'), dogColor = $<HTMLSelectElement>('dogcolor');
+/** Simulation time in seconds since the last reset: the time stamp of each camera frame. */
+let simClock = 0, lastCam = 0;
+const DOG_HEX: Record<string, number> = { Y: 0xf2c81e, R: 0xd8261c, B: 0x1f4fd8 }, DOG_CSS: Record<string, string> = { Y: '#ffe14a', R: '#ff5a4d', B: '#5a8cff' };
+for (const [id, key, unit, digits] of [['doghfov', 'hFovDeg', '°', 0], ['dogpitch', 'pitchDeg', '°', 0], ['dogheight', 'height', ' m', 2], ['dogfwd', 'forward', ' m', 2]] as const) {
+  const el = $<HTMLInputElement>(id), show = () => { mount[key] = Number(el.value); $(`${id}v`).textContent = `${Number(el.value).toFixed(digits)}${unit}`; };
+  el.value = String(mount[key]); el.oninput = show; el.onchange = () => el.blur(); show();
+}
+dog.enabled = dogOn.checked; dogOn.onchange = () => { dog.enabled = dogOn.checked; dogOn.blur(); };
+dog.color = dogColor.value; dogColor.onchange = () => { dog.color = dogColor.value; dogColor.blur(); }; dogReal.onchange = () => dogReal.blur();
+$('dogbig').onclick = () => { $('dogcam').classList.toggle('big'); };
+// Auto run: the MATCH starts by itself after a reset, and the FIELD resets by itself after the final score.
+const dogRoom = $<HTMLSelectElement>('dogroom'); dogRoom.onchange = () => { view.setRoom(dogRoom.value as 'hall' | 'practice'); dogRoom.blur(); };
+const dogAuto = $<HTMLInputElement>('dogauto'); dogAuto.checked = localStorage.getItem('dogAutoRun') !== 'off'; dogAuto.onchange = () => { localStorage.setItem('dogAutoRun', dogAuto.checked ? 'on' : 'off'); dogAuto.blur(); };
+let resetAt = performance.now(), postAt = 0;
+/** Draws what the auto dog found over the camera frame, marks its tracks on the FIELD, and writes the status line. */
+function paintDog(me: Sim) {
+  const g = dogOver, r = dog.reply; g.clearRect(0, 0, robotCam.w, robotCam.h); g.lineWidth = 3; g.font = '600 22px ui-monospace, Menlo, monospace';
+  // A blob that the size check rejects, such as a ball on another robot, gets a gray dashed circle.
+  for (const d of r?.detections ?? []) { g.strokeStyle = d.raised ? '#b9bfc9' : DOG_CSS[d.color] ?? '#fff'; g.setLineDash(d.raised ? [8, 8] : []); g.beginPath(); g.arc(d.u, d.v, d.r + 5, 0, 2 * Math.PI); g.stroke(); g.fillStyle = g.strokeStyle; g.fillText(d.raised ? 'not on floor' : d.color, d.u + d.r + 9, d.v + 7); }
+  g.setLineDash([]);
+  const tg = r?.target ? fromDog(r.target.x, r.target.y) : null, px = tg ? robotCam.project(tg.x, 0.036, tg.z) : null;
+  if (px) { g.strokeStyle = '#fff'; g.beginPath(); g.moveTo(px[0] - 34, px[1]); g.lineTo(px[0] + 34, px[1]); g.moveTo(px[0], px[1] - 34); g.lineTo(px[0], px[1] + 34); g.stroke(); g.fillStyle = '#fff'; g.fillText(`target #${r!.target!.id}`, px[0] + 40, px[1] - 12); }
+  const p = me.robot.translation();
+  view.showDog((r?.tracks ?? []).map(t => ({ ...fromDog(t.x, t.y), color: DOG_HEX[t.color ?? ''] ?? 0xffffff, confirmed: t.confirmed })), tg, tg && dog.enabled ? { x: p.x, z: p.z } : null, dog.enabled ? dog.path : []);
+  const inFrame = [...me.balls.values()].filter(b => { const t = b.body.translation(); return t.y < 0.12 && Math.abs(t.x) < 1.8 && Math.abs(t.z) < 1.8 && robotCam.project(t.x, t.y, t.z); }).length;
+  $('dogstat').textContent = dog.online
+    ? `Detector: ${r?.detections.length ?? 0} blobs (${r?.detections.filter(d => d.raised).length ?? 0} not on the floor), ${inFrame} floor balls in the frame · ${(r?.tracks ?? []).filter(t => t.confirmed).length} confirmed tracks · ${(dog.latency * 1000).toFixed(0)} ms per frame · ${dog.enabled ? (me.phase === 'teleop' || me.phase === 'auto' ? dog.state : me.phase === 'pre' ? 'waits for the start' : 'waits') : 'the dog is not driving'}`
+    : 'The auto dog server is offline, so the frames are not processed. Start it: python -m autodog.simserver (in BioBuzzAutoDog/python).';
+}
 /** The robot that the HUD, the chase camera, and the shot preview follow: the first robot with a human driver, or R0. */
 const focus = () => Math.max(0, bots.findIndex(b => b.driver !== 'planner'));
 const settings = () => ({ match: modeSel.value, stage: stageSel.value, referee: refSel.value, ...Object.fromEntries(bots.map((b, i) => [BOT_IDS[i], `plate ${b.plate} · ${describe(b)}`])) });
@@ -43,8 +80,8 @@ function reset() {
   coaches = sim.robots.map((_, i) => { const c = new Coach(), b = bots[i]; c.flowerStartSec = b.flowerStartSec; c.defense = b.defense; c.autoOverride = b.auto === 'default' || b.auto === 'none' ? null : b.auto; return c; });
   referee = refSel.value === 'off' ? null : new Referee(); // The referee calls PINS (G421) by the fixed rule.
   view.plates = bots.map(b => b.plate); review.plates = Object.fromEntries(bots.map((b, i) => [BOT_IDS[i], b.plate]));
-  Object.assign(window, { sim, coaches }); startAt = 0; review.exit(); review.notes = []; traceSaved = false; finalClosed = false;
-  recorder = new TraceRecorder(sim, settings()); paintBots();
+  Object.assign(window, { sim, coaches, dog }); startAt = 0; review.exit(); review.notes = []; traceSaved = false; finalClosed = false;
+  recorder = new TraceRecorder(sim, settings()); paintBots(); dog.restart(); simClock = 0; resetAt = performance.now(); postAt = 0;
 }
 
 // ---------- robot config ----------
@@ -163,6 +200,10 @@ function tick(now: number) {
   const frameDt = (now - last) / 1000; acc = Math.min(acc + frameDt, 0.05); last = now;
   const inF = readInput();
   if (inF.reset) reset(); if (inF.start) startMatch();
+  if (dogAuto.checked && !review.active && editing < 0) {
+    if (sim.phase === 'pre' && !startAt && !loadMsg && now - resetAt > 1500) startMatch();
+    if (sim.phase === 'post') { postAt ||= now; if (now - postAt > 8000) reset(); }
+  }
   if (inF.mark && recorder.trace.frames.length) { const fr = recorder.trace.frames[recorder.trace.frames.length - 1]; review.mark(recorder.trace, fr.t); sim.say(`Marked t=${fr.t.toFixed(1)} s. Press V to review.`); }
   if (inF.review) { if (review.active) review.exit(); else openReview(); }
   if (sim.phase === 'post' && !traceSaved) { traceSaved = true; void saveTrace(); void countMatch(); }
@@ -176,10 +217,15 @@ function tick(now: number) {
     const inAuto = sim.phase === 'auto', inputs: Inputs[] = [], flags: boolean[] = [], drivers: (Coach | null)[] = [];
     bots.forEach((b, i) => {
       const human = !inAuto && b.driver !== 'planner', pad = human ? inF.pads[b.driver === 'pad1' ? 0 : 1]?.inputs ?? NO_INPUT : NO_INPUT;
-      if (human) inputs.push(b.stickFrame === 'field' ? fieldCentric(pad, i) : pad); else inputs.push(inAuto && b.auto === 'none' ? NO_INPUT : coaches[i].update(sim.view(i), DT));
+      if (human) inputs.push(b.stickFrame === 'field' ? fieldCentric(pad, i) : pad);
+      else {
+        // The auto dog drives the focus robot in AUTO and TELEOP while its hopper has room. The planner is not called in those steps: it would see no progress on its own goals.
+        const d = dog.enabled && i === fi && (sim.phase === 'teleop' || sim.phase === 'auto') ? dog.drive(sim.view(i), simClock, DT) : null;
+        inputs.push(d ?? (inAuto && b.auto === 'none' ? NO_INPUT : coaches[i].update(sim.view(i), DT)));
+      }
       flags.push(!human); drivers.push(human ? null : coaches[i]);
     });
-    sim.step(inputs, flags); referee?.update(sim, DT); recorder.record(sim, drivers, DT); acc -= DT;
+    sim.step(inputs, flags); referee?.update(sim, DT); recorder.record(sim, drivers, DT); acc -= DT; simClock += DT;
   }
   // The shot preview and the planned path belong to the focus robot. A human driver gets the preview, and a program gets the path.
   const me = sim.view(fi), humanNow = bots[fi].driver !== 'planner' && sim.phase !== 'auto', next = me.carried[0], dual = me.cfg.shooter.type === 'dual';
@@ -189,6 +235,11 @@ function tick(now: number) {
   const name = bots[fi].auto === 'default' ? autoFor(me, 'cycle_and_park') : bots[fi].auto, script = AUTO_SCRIPTS[name], showPlan = !!script && (sim.mode === 'full' || sim.mode === 'auto') && (sim.phase === 'pre' || sim.phase === 'auto');
   if (showPlan && sim.phase === 'pre') { const p = me.robot.translation(); autoPlan = previewScript(script, me.alliance, { x: p.x, z: p.z }, Math.hypot(me.cfg.length, me.cfg.width) / 2); autoPlanKey = `${name}:${fi}:${seed}`; }
   view.showAutoPlan(showPlan ? autoPlan : null, autoPlanKey);
+  // The robot camera runs at 30 frames per second. Each frame is shown, and sent to the auto dog server if it is free.
+  if (now - lastCam >= 1000 / 30 - 3 && !robotCam.busy) {
+    lastCam = now; const level = REALISM[dogReal.value as keyof typeof REALISM], pose = dog.odometry(me), t = simClock, m = { ...mount };
+    void view.renderRobotCam(robotCam, me, m, level, t).then(() => { void dog.send(robotCam.pixels, robotCam.w, robotCam.h, pose, t, m, level.jpeg); paintDog(me); });
+  }
   if (frame++ % 6 === 0) hud(inF.pads);
   requestAnimationFrame(tick);
 }
